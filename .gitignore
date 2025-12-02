@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+
+# Lambda deployment packages
+*.zip
+!bis-shipping-alerts-code/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# AWS
+.aws-sam/
+samconfig.toml
+
+# Test files
+test-*.json
+manual_payload.json
+manual_test_response.json
+
+# Backup directories
+backup/
+
