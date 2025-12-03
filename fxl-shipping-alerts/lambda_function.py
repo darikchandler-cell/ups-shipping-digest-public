@@ -1,6 +1,13 @@
 import os, json, urllib.parse, urllib.request, datetime as dt, re
 import boto3
 
+# Import email template (assumes email_template.py is in the same directory)
+try:
+    from email_template import render_email_html
+except ImportError:
+    # Fallback if email_template is not available
+    render_email_html = None
+
 # ===== Settings (overridable via env) =====
 STALE_HOURS = 24
 TIMEZONE = os.getenv("TIMEZONE", "America/Los_Angeles")
@@ -575,95 +582,23 @@ def _matches_name_company(address: dict) -> bool:
                 return True
     return False
 
-# ---------- email rendering (grouped + single carrier badge) ----------
-_CARRIER_COLOR = {"usps": "#1b3c88", "ups": "#5f3b1b", "fedex": "#4b2d7f", "dhl_express": "#8a6a00", "canada_post": "#8a1a1a"}
-_STATUS_CLASS = {"PRE_TRANSIT":"warn","TRANSIT":"info","IN_TRANSIT":"info","OUT_FOR_DELIVERY":"info","DELIVERED":"ok","EXCEPTION":"bad","FAILURE":"bad","UNDELIVERABLE":"bad"}
-def _status_class(s: str) -> str:
-    su = (s or "").upper().replace(" ", "_")
-    if su.startswith("RETURN"): return "muted"
-    return _STATUS_CLASS.get(su, "muted")
-
-def _carrier_badge(token: str, provider: str) -> str:
-    color = _CARRIER_COLOR.get((token or "").lower(), "#2a344a")
-    label = (provider or token or "Carrier").upper()
-    return f'<span style="display:inline-block;background:{color};color:#fff;padding:6px 12px;border-radius:999px;font-size:12px;letter-spacing:.04em">{html_escape(label)}</span>'
-
+# ---------- email rendering (using new template module) ----------
 def render_email_grouped(groups, checked_local, business_website: str | None):
-    styles = """
-      :root{--bg:#0b0d12;--card:#131721;--stroke:#232a3a;--fg:#e7e9ee;--muted:#9aa3b7;--link:#7db4ff;--ok:#20c997;--info:#4dabf7;--warn:#f0ad4e;--bad:#f03e3e}
-      body{margin:0;background:var(--bg);font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial;color:var(--fg)}
-      .wrap{max-width:760px;margin:auto;padding:16px}
-      .card{background:var(--card);border:1px solid var(--stroke);border-radius:14px;padding:14px;margin-bottom:12px}
-      h1{font-size:18px;margin:0 0 8px}
-      h2{font-size:15px;margin:12px 0 8px;color:var(--muted);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
-      .sub{color:var(--muted);margin:0 0 16px;line-height:1.5}
-      a{color:var(--link);text-decoration:none;word-break:break-word}
-      .kv{display:flex;gap:10px;margin:6px 0}
-      .k{min-width:112px;color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.04em}
-      .v{flex:1;word-break:break-word}
-      .pill{display:inline-block;padding:3px 8px;border-radius:999px;font-size:12px;border:1px solid transparent}
-      .ok{background:#12352c;color:#7ce2c1;border-color:#1e6a53}
-      .info{background:#102a44;color:#9bd0ff;border-color:#1f5b8f}
-      .warn{background:#3a2a0f;color:#ffd08a;border-color:#8a6d3b}
-      .bad{background:#3a1212;color:#ff9aa0;border-color:#8a1f1f}
-      .muted{background:#1a2130;color:#b6c0d4;border-color:#2a344a}
-      @media (max-width:520px){.k{min-width:96px}}
-    """
-    website_html = ""
-    if business_website:
-        disp = business_website.replace("https://","").replace("http://","")
-        href = business_website if business_website.startswith(("http://","https://")) else f"https://{business_website}"
-        website_html = f'<p><a href="{html_escape(href)}">{html_escape(disp)}</a></p>'
+    """Render email using the new email_template module if available, otherwise fallback to old style."""
+    if render_email_html:
+        # Use new modern email template
+        return render_email_html(
+            groups=groups,
+            checked_local=checked_local,
+            timezone=TIMEZONE,
+            business_website=business_website,
+            track_links=TRACK_LINK,
+        )
+    else:
+        # Fallback to old implementation (should not happen if email_template.py is included)
+        # Keep minimal fallback for safety
+        return f"<html><body><h1>Email template not available</h1><p>Please ensure email_template.py is included in the deployment package.</p></body></html>"
 
-    head = f"""
-      <div class="wrap">
-        <div class="card">
-          <h1>Tracking Stagnation &amp; Issue Alerts</h1>
-          <p class="sub">Checked at {html_escape(checked_local)} ({html_escape(TIMEZONE)}). Grouped by carrier, newest first.</p>
-          {website_html}
-        </div>
-      </div>
-    """
-
-    def card(row):
-        link_tpl = TRACK_LINK.get(row.get("carrier_token",""))
-        tn = row.get("tracking_number","")
-        trk = f'<a href="{link_tpl.format(tn=urllib.parse.quote(tn))}">{html_escape(tn)}</a>' if link_tpl else html_escape(tn)
-        addr = ", ".join([x for x in [row.get("address1"), row.get("address2"), row.get("city"), row.get("state"), row.get("zip"), row.get("country")] if x])
-        sclass = _status_class(row.get("last_status",""))
-        full_name = (row.get("customer_name") or "").strip()
-        company = (row.get("customer_company") or "").strip()
-        if not full_name and company:
-            name_line = html_escape(company)
-        elif full_name and company and company.lower() != full_name.lower():
-            name_line = f"{html_escape(full_name)} — {html_escape(company)}"
-        else:
-            name_line = html_escape(full_name) if full_name else "(no name)"
-        return f"""
-        <div class="card">
-          <div class="kv"><div class="k">Flag</div><div class="v"><span class="pill {sclass}">{html_escape(row.get("flag",""))}</span></div></div>
-          <div class="kv"><div class="k">Tracking</div><div class="v">{trk}</div></div>
-          <div class="kv"><div class="k">Order #</div><div class="v">{html_escape(row.get("order_number",""))}</div></div>
-          <div class="kv"><div class="k">Items</div><div class="v">{html_escape(row.get("items",""))}</div></div>
-          <div class="kv"><div class="k">Customer</div><div class="v">{name_line}</div></div>
-          <div class="kv"><div class="k">Address</div><div class="v">{html_escape(addr)}</div></div>
-          <div class="kv"><div class="k">Label Date</div><div class="v">{html_escape(row.get("order_date",""))}</div></div>
-          <div class="kv"><div class="k">Last Event</div><div class="v">{html_escape(row.get("last_status",""))} — <small>{html_escape(row.get("last_details",""))}</small></div></div>
-          <div class="kv"><div class="k">Event Time</div><div class="v">{html_escape(row.get("last_local",""))} <small>({html_escape(row.get("last_utc",""))})</small></div></div>
-        </div>
-        """
-
-    out = [head, '<div class="wrap">']
-    for carrier, rows in groups.items():
-        token = rows[0].get("carrier_token","")
-        provider = rows[0].get("provider","Carrier")
-        out.append(f'<h2>{_carrier_badge(token, provider)}</h2>')
-        out.extend(card(r) for r in rows)
-    if not groups:
-        out.append('<div class="card"><span class="pill muted">No Alerts</span> Nothing requiring attention.</div>')
-    out.append('</div>')
-    html = f"<html><head><meta name='viewport' content='width=device-width, initial-scale=1' /><style>{styles}</style></head><body>{''.join(out)}</body></html>"
-    return html
 
 def send_email_html(from_addr, to_addrs, subject, html):
     ses.send_email(
