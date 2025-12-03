@@ -1,0 +1,83 @@
+name: Deploy Lambda Functions
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'bis-shipping-alerts-code/**'
+      - '.github/workflows/deploy-lambda.yml'
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-west-2
+  PYTHON_VERSION: '3.13'
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    
+    permissions:
+      id-token: write
+      contents: read
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      
+      - name: Create deployment package
+        run: |
+          cd bis-shipping-alerts-code
+          zip -r ../lambda-deployment.zip .
+          ls -lh ../lambda-deployment.zip
+      
+      - name: Deploy to bis-shipping-alerts
+        run: |
+          aws lambda update-function-code \
+            --function-name bis-shipping-alerts \
+            --zip-file fileb://lambda-deployment.zip \
+            --output json \
+            --query '{FunctionName:FunctionName,LastModified:LastModified,CodeSize:CodeSize}'
+      
+      - name: Deploy to bls-shipping-alerts
+        run: |
+          aws lambda update-function-code \
+            --function-name bls-shipping-alerts \
+            --zip-file fileb://lambda-deployment.zip \
+            --output json \
+            --query '{FunctionName:FunctionName,LastModified:LastModified,CodeSize:CodeSize}'
+      
+      - name: Deploy to fxl-shipping-alerts
+        run: |
+          aws lambda update-function-code \
+            --function-name fxl-shipping-alerts \
+            --zip-file fileb://lambda-deployment.zip \
+            --output json \
+            --query '{FunctionName:FunctionName,LastModified:LastModified,CodeSize:CodeSize}'
+      
+      - name: Deploy to lvl-shipping-alerts
+        run: |
+          aws lambda update-function-code \
+            --function-name lvl-shipping-alerts \
+            --zip-file fileb://lambda-deployment.zip \
+            --output json \
+            --query '{FunctionName:FunctionName,LastModified:LastModified,CodeSize:CodeSize}'
+      
+      - name: Verify deployments
+        run: |
+          echo "=== Deployment Verification ==="
+          for func in bis-shipping-alerts bls-shipping-alerts fxl-shipping-alerts lvl-shipping-alerts; do
+            echo ""
+            echo "Checking $func..."
+            aws lambda get-function-configuration \
+              --function-name "$func" \
+              --query '{FunctionName:FunctionName,LastModified:LastModified,CodeSize:CodeSize}' \
+              --output json
+          done
+
